@@ -41,6 +41,8 @@
  */
 
 #include <linux/bitops.h>
+#include <linux/console.h>
+#include <linux/kernel.h>
 #include <linux/delay.h>
 #include <linux/hrtimer.h>
 #include <linux/interrupt.h>
@@ -54,6 +56,29 @@
 #include <lego_sensor_class.h>
 
 #include "ev3_uart_sensor.h"
+
+static inline bool ev3_tty_is_console(const char *tty_name)
+{
+	struct console *con;
+	char con_name[20];
+	bool is_console = false;
+
+	if (!tty_name)
+		return false;
+
+	console_list_lock();
+	for_each_console(con) {
+		snprintf(con_name, sizeof(con_name), "%s%d",
+			 con->name, con->index);
+		if (!strcmp(tty_name, con_name)) {
+			is_console = true;
+			break;
+		}
+	}
+	console_list_unlock();
+
+	return is_console;
+}
 
 #ifdef DEBUG
 #define debug_pr(fmt, ...) printk(fmt, ##__VA_ARGS__)
@@ -975,6 +1000,12 @@ static int ev3_uart_open(struct tty_struct *tty)
 	struct ktermios old_termios = tty->termios;
 	struct ev3_uart_port_data *port;
 	struct device *in_port_dev;
+
+	if (ev3_tty_is_console(tty->name)) {
+		pr_warn("ev3: refusing EV3 UART sensor line discipline on %s because it is a console\n",
+			tty->name);
+		return -EBUSY;
+	}
 
 	port = kzalloc(sizeof(struct ev3_uart_port_data), GFP_KERNEL);
 	if (!port)

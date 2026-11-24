@@ -19,12 +19,14 @@
  * By default, a sysfs device is created for each input and output port on the
  * EV3. See the `input ports`_ and `output ports`_ driver descriptions for more
  * information on how these work. There is a single module for input and output
- * ports named ``ev3_ports``. This module has some module parameters.
+ * ports named ``ev3_ports``.
  */
 
 #include <linux/console.h>
 #include <linux/device.h>
 #include <linux/err.h>
+#include <linux/kernel.h>
+#include <linux/list.h>
 #include <linux/module.h>
 #include <linux/of_platform.h>
 #include <linux/of.h>
@@ -36,66 +38,113 @@
 
 #include "ev3_ports.h"
 
-static void ev3_ports_disable_node(struct device_node *np)
+static inline bool ev3_tty_is_console(const char *tty_name)
 {
-	struct property *newprop;
+	struct console *con;
+	char con_name[20];
+	bool is_console = false;
 
-	newprop = kzalloc(sizeof(*newprop), GFP_KERNEL);
-	if (!newprop)
+	if (!tty_name)
+		return false;
+
+	console_list_lock();
+	for_each_console(con) {
+		snprintf(con_name, sizeof(con_name), "%s%d",
+			 con->name, con->index);
+		if (!strcmp(tty_name, con_name)) {
+			is_console = true;
+			break;
+		}
+	}
+	console_list_unlock();
+
+	return is_console;
+}
+
+struct ev3_ports_child {
+	struct list_head list;
+	struct platform_device *pdev;
+};
+
+struct ev3_ports_data {
+	struct list_head children;
+};
+
+static void ev3_ports_destroy_children(struct platform_device *pdev)
+{
+	struct ev3_ports_data *data = dev_get_drvdata(&pdev->dev);
+	struct ev3_ports_child *child, *tmp;
+
+	if (!data)
 		return;
 
-	newprop->name = kstrdup("status", GFP_KERNEL);
-	newprop->value = kstrdup("disabled", GFP_KERNEL);
-	newprop->length = sizeof("disabled");
-	of_update_property(np, newprop);
+	list_for_each_entry_safe(child, tmp, &data->children, list) {
+		list_del(&child->list);
+		of_platform_device_destroy(&child->pdev->dev, NULL);
+	}
 }
 
 static int ev3_ports_probe(struct platform_device *pdev)
 {
+	struct ev3_ports_data *data;
+	struct ev3_ports_child *child_data;
+	struct platform_device *child_pdev;
 	struct device_node *child;
-	struct console *con;
 	const char *tty_name;
-	char con_name[20];
 	int err;
+
+	data = devm_kzalloc(&pdev->dev, sizeof(*data), GFP_KERNEL);
+	if (!data)
+		return -ENOMEM;
+
+	INIT_LIST_HEAD(&data->children);
+	dev_set_drvdata(&pdev->dev, data);
 
 	for_each_available_child_of_node(pdev->dev.of_node, child) {
 		/* ev3dev,tty-name property is optional */
-		err = of_property_read_string(child, "ev3dev,tty-name",
-					      &tty_name);
-		if (err)
+		if (!of_property_read_string(child, "ev3dev,tty-name",
+					     &tty_name) &&
+		    ev3_tty_is_console(tty_name)) {
+			pr_info("ev3-ports: skipping %s because %s is a console\n",
+				of_node_full_name(child), tty_name);
 			continue;
+		}
 
 		/*
-		 * if the child node has a tty associated with it and the tty
-		 * is being used as a console, then disable that node so we
-		 * don't interfere with the console
+		 * Create only the children that are safe to use. This avoids
+		 * mutating the live device tree just to make the generic OF
+		 * populate helper skip the console UART port.
 		 */
-		console_list_lock();
-		for_each_console(con) {
-			snprintf(con_name, 20, "%s%d", con->name, con->index);
-			if (strcmp(tty_name, con_name) == 0) {
-				dev_info(&pdev->dev,
-					"Skipping %s due to UART in use\n",
-					 of_node_full_name(child));
-				ev3_ports_disable_node(child);
-			}
+		child_pdev = of_platform_device_create(child, NULL, &pdev->dev);
+		if (!child_pdev) {
+			dev_err(&pdev->dev, "Failed to create device for %s.\n",
+				of_node_full_name(child));
+			err = -ENODEV;
+			goto err_destroy_children;
 		}
-		console_list_unlock();
-	}
 
-	err = of_platform_populate(pdev->dev.of_node, NULL, NULL, &pdev->dev);
-	if (err < 0) {
-		dev_err(&pdev->dev, "Error populating children.\n");
-		return -err;
+		child_data = devm_kzalloc(&pdev->dev, sizeof(*child_data),
+					  GFP_KERNEL);
+		if (!child_data) {
+			of_platform_device_destroy(&child_pdev->dev, NULL);
+			err = -ENOMEM;
+			goto err_destroy_children;
+		}
+
+		child_data->pdev = child_pdev;
+		list_add_tail(&child_data->list, &data->children);
 	}
 
 	return 0;
+
+err_destroy_children:
+	ev3_ports_destroy_children(pdev);
+	return err;
 }
 
 static void ev3_ports_remove(struct platform_device *pdev)
 {
-	of_platform_depopulate(&pdev->dev);
-
+	ev3_ports_destroy_children(pdev);
 }
 
 static const struct of_device_id ev3_ports_dt_ids[] = {

@@ -35,6 +35,9 @@
 #include <linux/of.h>
 #include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
+#include <linux/console.h>
+#include <linux/kernel.h>
+#include <linux/string.h>
 #include <linux/workqueue.h>
 
 #ifdef CONFIG_LEGOEV3_I2C
@@ -46,6 +49,30 @@
 
 #include "ev3_ports.h"
 #include "../sensors/ev3_analog_sensor.h"
+
+static inline bool ev3_tty_is_console(const char *tty_name)
+{
+	struct console *con;
+	char con_name[20];
+	bool is_console = false;
+
+	if (!tty_name)
+		return false;
+
+	console_list_lock();
+	for_each_console(con) {
+		snprintf(con_name, sizeof(con_name), "%s%d",
+			 con->name, con->index);
+		if (!strcmp(tty_name, con_name)) {
+			is_console = true;
+			break;
+		}
+	}
+	console_list_unlock();
+
+	return is_console;
+}
+
 #include "../sensors/nxt_analog_sensor.h"
 
 #ifndef I2C_CLASS_LEGO
@@ -575,6 +602,12 @@ static int ev3_input_port_enable_uart(struct ev3_input_port_data *data)
 {
 	int err;
 
+	if (ev3_tty_is_console(data->port.port_alias)) {
+		pr_warn("ev3: refusing EV3 input port UART mode on %s because it is a console\n",
+			data->port.port_alias);
+		return -EBUSY;
+	}
+
 	err = pinctrl_select_state(data->pinctrl, data->pinctrl_uart);
 	if (err)
 		return err;
@@ -1065,6 +1098,9 @@ static int ev3_input_port_probe(struct platform_device *pdev)
 	int err, i;
 	int pin1_channel = -1;
 	int pin6_channel = -1;
+	const char *tty_name = NULL;
+
+	of_property_read_string(pdev->dev.of_node, "ev3dev,tty-name", &tty_name);
 
 	data = devm_kzalloc(&pdev->dev, sizeof(*data), GFP_KERNEL);
 	if (!data)
@@ -1206,9 +1242,7 @@ static int ev3_input_port_probe(struct platform_device *pdev)
 
 	data->port.name = ev3_input_port_type.name;
 	snprintf(data->port.address, LEGO_NAME_SIZE, "%s", dev_name(&pdev->dev));
-	/* tty name is optional, so ignoring return value */
-	of_property_read_string(pdev->dev.of_node, "ev3dev,tty-name",
-				&data->port.port_alias);
+	data->port.port_alias = tty_name;
 	data->port.num_modes = NUM_EV3_INPUT_PORT_MODE;
 	data->port.supported_modes = LEGO_PORT_ALL_MODES;
 
