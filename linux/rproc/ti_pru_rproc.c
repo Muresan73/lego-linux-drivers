@@ -78,20 +78,19 @@ static void ti_pru_rproc_kick(struct rproc *rproc, int vqid)
 	irq_set_irqchip_state(pru->vq_to_pru_irq, IRQCHIP_STATE_PENDING, true);
 }
 
-static void *ti_pru_rproc_da_to_va(struct rproc *rproc, u64 da, int len,
-				   int page)
+static void *ti_pru_rproc_da_to_va(struct rproc *rproc, u64 da, size_t len,
+				   bool *is_iomem)
 {
 	struct ti_pru_data *pru = rproc->priv;
 
-	// TODO: to be safe, should check that len is within memory region
+	/* TODO: to be safe, should check that len is within memory region */
+	if (is_iomem)
+		*is_iomem = false;
 
-	if (page == 0)
+	if (da < SZ_8K)
 		return pru->iram + da;
 
-	if (page == 1)
-		return pru->dram + da;
-
-	return NULL;
+	return pru->dram + (da & (SZ_8K - 1));
 }
 
 static const struct rproc_ops ti_pru_rproc_ops = {
@@ -214,13 +213,11 @@ static int ti_pru_rproc_probe(struct platform_device *pdev)
 	return rproc_add(rproc);
 }
 
-static int ti_pru_rproc_remove(struct platform_device *pdev)
+static void ti_pru_rproc_remove(struct platform_device *pdev)
 {
 	struct rproc *rproc = platform_get_drvdata(pdev);
 
 	rproc_del(rproc);
-
-	return 0;
 }
 
 static struct platform_driver ti_pru_rproc_driver = {

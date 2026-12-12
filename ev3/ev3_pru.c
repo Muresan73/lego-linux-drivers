@@ -21,6 +21,7 @@
 #include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
 #include <linux/rpmsg.h>
+#include <linux/string.h>
 #include <linux/types.h>
 
 /* from PRU */
@@ -229,7 +230,7 @@ static int ev3_pru_tacho_read_raw(struct iio_dev *indio_dev,
 		break;
 	case IIO_CHAN_INFO_PROCESSED:
 		switch (chan->type) {
-		case IIO_FREQUENCY:
+		case IIO_ANGL_VEL:
 			*val = ev3_pru_tacho_get_freq(data, chan->channel);
 			return IIO_VAL_INT;
 		default:
@@ -255,7 +256,7 @@ static int ev3_pru_tacho_read_raw(struct iio_dev *indio_dev,
 		.datasheet_name = "Motor##n",				\
 	},								\
 	{								\
-		.type = IIO_FREQUENCY,					\
+		.type = IIO_ANGL_VEL,					\
 		.indexed = 1,						\
 		.channel = EV3_PRU_TACHO_##n,				\
 		.scan_index = EV3_PRU_TACHO_##n * 2 + 1,		\
@@ -278,6 +279,40 @@ static const struct iio_chan_spec ev3_tacho_rpmsg_channels[] = {
 static const struct iio_info ev3_pru_tacho_iio_info = {
 	.read_raw = ev3_pru_tacho_read_raw,
 };
+
+/*
+ * There is no exported API for changing the sampling frequency of an hrtimer
+ * trigger, but the trigger exposes the standard sampling_frequency attribute.
+ * Call its store callback directly to get the polling rate we need.
+ */
+static int ev3_pru_tacho_set_poll_rate(struct iio_trigger *trig,
+				       unsigned int hz)
+{
+	const struct attribute_group **groups;
+	const struct device_attribute *attr;
+	char buf[16];
+	int len;
+
+	len = snprintf(buf, sizeof(buf), "%u", hz);
+	for (groups = trig->dev.groups; groups && *groups; groups++) {
+		unsigned int i;
+
+		for (i = 0; (*groups)->attrs && (*groups)->attrs[i]; i++) {
+			attr = (const struct device_attribute *)
+							(*groups)->attrs[i];
+			if (!strcmp(attr->attr.name, "sampling_frequency") &&
+			    attr->store) {
+				ssize_t ret = attr->store(&trig->dev,
+					(struct device_attribute *)attr,
+					buf, len);
+
+				return ret < 0 ? ret : 0;
+			}
+		}
+	}
+
+	return -ENOENT;
+}
 
 static int ev3_tacho_rpmsg_probe(struct rpmsg_device *rpdev)
 {
@@ -331,16 +366,22 @@ static int ev3_tacho_rpmsg_probe(struct rpmsg_device *rpdev)
 		return ret;
 	}
 
-	ret = devm_iio_device_register(dev, indio_dev);
+	ret = iio_device_register(indio_dev);
 	if (ret < 0)
 		return ret;
 
 	/* Hack to create continuous polling mode */
 	priv->sw_trigger = iio_sw_trigger_create("hrtimer", dev_name(dev));
-	if (IS_ERR(priv->sw_trigger))
-		return PTR_ERR(priv->sw_trigger);
+	if (IS_ERR(priv->sw_trigger)) {
+		ret = PTR_ERR(priv->sw_trigger);
+		iio_device_unregister(indio_dev);
+		return ret;
+	}
 
-	iio_hrtimer_set_sampling_frequency(priv->sw_trigger, 500);
+	ret = ev3_pru_tacho_set_poll_rate(priv->sw_trigger->trigger, 500);
+	if (ret)
+		dev_warn(dev, "Failed to set polling rate (%d)\n", ret);
+
 	iio_trigger_set_immutable(indio_dev, priv->sw_trigger->trigger);
 
 	ret = PTR_ERR_OR_ZERO(gpiod_get_array(dev, "pwm", GPIOD_OUT_LOW));
@@ -364,7 +405,7 @@ static void ev3_tacho_rpmsg_remove(struct rpmsg_device *rpdev)
 	 * rpmsg callbacks. By forcing iio removal here, all buffers will be
 	 * removed and the PRU will be instructed to stop sending messages.
 	 */
-	devm_iio_device_unregister(dev, priv->indio_dev);
+	iio_device_unregister(priv->indio_dev);
 
 	dev_info(&rpdev->dev, "rpmsg sample client driver is removed\n");
 }

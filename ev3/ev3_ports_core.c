@@ -25,6 +25,7 @@
 #include <linux/console.h>
 #include <linux/device.h>
 #include <linux/err.h>
+#include <linux/init.h>
 #include <linux/kernel.h>
 #include <linux/list.h>
 #include <linux/module.h>
@@ -59,6 +60,47 @@ static inline bool ev3_tty_is_console(const char *tty_name)
 	console_list_unlock();
 
 	return is_console;
+}
+
+#ifdef CONFIG_LEGOEV3_PORTS
+/*
+ * When this driver is built-in, it can probe before the serial console has
+ * been registered. The live console list is empty then, so also check the
+ * kernel command line. This prevents an input port that shares pins with the
+ * console UART from muxing those pins away before the console comes up.
+ */
+static bool ev3_tty_is_boot_console(const char *tty_name)
+{
+	const char *cmdline = saved_command_line;
+	size_t name_len;
+
+	if (!cmdline || !tty_name)
+		return false;
+
+	name_len = strlen(tty_name);
+	while ((cmdline = strstr(cmdline, "console="))) {
+		const char *name = cmdline + strlen("console=");
+
+		if (!strncmp(name, tty_name, name_len) &&
+		    (!name[name_len] || name[name_len] == ',' ||
+		     name[name_len] == ' '))
+			return true;
+		cmdline = name;
+	}
+
+	return false;
+}
+#endif
+
+static inline bool ev3_tty_is_in_use(const char *tty_name)
+{
+	if (ev3_tty_is_console(tty_name))
+		return true;
+#ifdef CONFIG_LEGOEV3_PORTS
+	return ev3_tty_is_boot_console(tty_name);
+#else
+	return false;
+#endif
 }
 
 struct ev3_ports_child {
@@ -104,7 +146,7 @@ static int ev3_ports_probe(struct platform_device *pdev)
 		/* ev3dev,tty-name property is optional */
 		if (!of_property_read_string(child, "ev3dev,tty-name",
 					     &tty_name) &&
-		    ev3_tty_is_console(tty_name)) {
+		    ev3_tty_is_in_use(tty_name)) {
 			pr_info("ev3-ports: skipping %s because %s is a console\n",
 				of_node_full_name(child), tty_name);
 			continue;

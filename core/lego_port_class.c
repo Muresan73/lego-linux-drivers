@@ -99,110 +99,101 @@
  * event is emitted when ``mode`` or ``status`` changes.
  */
 
-#include <linux/err.h>
 #include <linux/delay.h>
+#include <linux/err.h>
 #include <linux/module.h>
 
 #include <lego_port_class.h>
 
 static ssize_t mode_show(struct device *dev, struct device_attribute *attr,
-			 char *buf)
-{
-	struct lego_port_device *port = to_lego_port_device(dev);
+                         char *buf) {
+  struct lego_port_device *port = to_lego_port_device(dev);
 
-	return sprintf(buf, "%s\n", port->mode_info[port->mode].name);
+  return sprintf(buf, "%s\n", port->mode_info[port->mode].name);
 }
 
 static ssize_t mode_store(struct device *dev, struct device_attribute *attr,
-			  const char *buf, size_t count)
-{
-	struct lego_port_device *port = to_lego_port_device(dev);
-	int new_mode = -1;
-	int i, ret;
+                          const char *buf, size_t count) {
+  struct lego_port_device *port = to_lego_port_device(dev);
+  int new_mode = -1;
+  int i, ret;
 
-	for (i = 0; i < port->num_modes; i++) {
-		if ((BIT(i) & port->supported_modes)
-		    && sysfs_streq(buf, port->mode_info[i].name))
-		{
-			new_mode = i;
+  for (i = 0; i < port->num_modes; i++) {
+    if ((BIT(i) & port->supported_modes) &&
+        sysfs_streq(buf, port->mode_info[i].name)) {
+      new_mode = i;
 
-			ret = port->set_mode(port->context, i);
-			if (ret < 0)
-				return ret;
+      ret = port->set_mode(port->context, i);
+      if (ret < 0)
+        return ret;
 
-			if (port->mode != new_mode) {
-				port->mode = new_mode;
-				kobject_uevent(&dev->kobj, KOBJ_CHANGE);
-			}
+      if (port->mode != new_mode) {
+        port->mode = new_mode;
+        kobject_uevent(&dev->kobj, KOBJ_CHANGE);
+      }
 
-			return count;
-		}
-	}
+      return count;
+    }
+  }
 
-	return -EINVAL;
+  return -EINVAL;
 }
 
 static ssize_t modes_show(struct device *dev, struct device_attribute *attr,
-			  char *buf)
-{
-	struct lego_port_device *port = to_lego_port_device(dev);
-	size_t count = 0;
-	int i;
+                          char *buf) {
+  struct lego_port_device *port = to_lego_port_device(dev);
+  size_t count = 0;
+  int i;
 
-	for (i = 0; i < port->num_modes; i++) {
-		if (BIT(i) & port->supported_modes)
-			count += sprintf(buf + count, "%s ",
-					 port->mode_info[i].name);
-	}
-	buf[count - 1] = '\n';
+  for (i = 0; i < port->num_modes; i++) {
+    if (BIT(i) & port->supported_modes)
+      count += sprintf(buf + count, "%s ", port->mode_info[i].name);
+  }
+  buf[count - 1] = '\n';
 
-	return count;
+  return count;
 }
 
 static ssize_t driver_name_show(struct device *dev,
-				struct device_attribute *attr, char *buf)
-{
-	struct lego_port_device *lego_port = to_lego_port_device(dev);
+                                struct device_attribute *attr, char *buf) {
+  struct lego_port_device *lego_port = to_lego_port_device(dev);
 
-	return sprintf(buf, "%s\n", lego_port->name);
+  return sprintf(buf, "%s\n", lego_port->name);
 }
 
 static ssize_t address_show(struct device *dev, struct device_attribute *attr,
-			      char *buf)
-{
-	struct lego_port_device *lego_port = to_lego_port_device(dev);
+                            char *buf) {
+  struct lego_port_device *lego_port = to_lego_port_device(dev);
 
-	return sprintf(buf, "%s\n", lego_port->address);
+  return sprintf(buf, "%s\n", lego_port->address);
 }
 
 static ssize_t set_device_store(struct device *dev,
-				struct device_attribute *attr,
-				const char *buf, size_t count)
-{
-	struct lego_port_device *port = to_lego_port_device(dev);
-	char name[LEGO_NAME_SIZE + 1];
-	int ret;
+                                struct device_attribute *attr, const char *buf,
+                                size_t count) {
+  struct lego_port_device *port = to_lego_port_device(dev);
+  char name[LEGO_NAME_SIZE + 1];
+  int ret;
 
-	if (!port->set_device)
-		return -EOPNOTSUPP;
+  if (!port->set_device)
+    return -EOPNOTSUPP;
 
-	strncpy(name, buf, LEGO_NAME_SIZE);
-	ret = port->set_device(port->context, strstrip(name));
-	if (ret < 0)
-		return ret;
+  strncpy(name, buf, LEGO_NAME_SIZE);
+  ret = port->set_device(port->context, strstrip(name));
+  if (ret < 0)
+    return ret;
 
-	return count;
+  return count;
 }
 
 static ssize_t status_show(struct device *dev, struct device_attribute *attr,
-			  char *buf)
-{
-	struct lego_port_device *port = to_lego_port_device(dev);
+                           char *buf) {
+  struct lego_port_device *port = to_lego_port_device(dev);
 
-	if (port->get_status)
-		return sprintf(buf, "%s\n", port->get_status(port->context));
+  if (port->get_status)
+    return sprintf(buf, "%s\n", port->get_status(port->context));
 
-	return mode_show(dev, attr, buf);
+  return mode_show(dev, attr, buf);
 }
 
 static DEVICE_ATTR_RW(mode);
@@ -212,99 +203,89 @@ static DEVICE_ATTR_RO(address);
 static DEVICE_ATTR_WO(set_device);
 static DEVICE_ATTR_RO(status);
 
-static struct attribute *lego_port_class_attrs[] = {
-	&dev_attr_modes.attr,
-	&dev_attr_mode.attr,
-	&dev_attr_driver_name.attr,
-	&dev_attr_address.attr,
-	&dev_attr_set_device.attr,
-	&dev_attr_status.attr,
-	NULL
-};
+static struct attribute *lego_port_class_attrs[] = {&dev_attr_modes.attr,
+                                                    &dev_attr_mode.attr,
+                                                    &dev_attr_driver_name.attr,
+                                                    &dev_attr_address.attr,
+                                                    &dev_attr_set_device.attr,
+                                                    &dev_attr_status.attr,
+                                                    NULL};
 
 ATTRIBUTE_GROUPS(lego_port_class);
 
-static void lego_port_release(struct device *dev)
-{
-}
+static void lego_port_release(struct device *dev) {}
 
 static unsigned lego_port_class_id = 0;
 
 int lego_port_register(struct lego_port_device *port,
-		       const struct device_type *type,
-		       struct device *parent)
-{
-	int err;
+                       const struct device_type *type, struct device *parent) {
+  int err;
 
-	if (!port || !port->name || !port->address || !type || !parent)
-		return -EINVAL;
+  if (!port || !port->name || !port->address[0] || !type || !parent)
+    return -EINVAL;
 
-	port->dev.release = lego_port_release;
-	port->dev.parent = parent;
-	port->dev.class = &lego_port_class;
-	port->dev.type = type;
-	dev_set_name(&port->dev, "port%d", lego_port_class_id++);
+  port->dev.release = lego_port_release;
+  port->dev.parent = parent;
+  port->dev.class = &lego_port_class;
+  port->dev.type = type;
+  dev_set_name(&port->dev, "port%d", lego_port_class_id++);
 
-	err = device_register(&port->dev);
-	if (err)
-		return err;
+  err = device_register(&port->dev);
+  if (err)
+    return err;
 
-	dev_info(&port->dev, "Registered '%s' on '%s'.\n", port->address,
-		 dev_name(parent));
+  dev_info(&port->dev, "Registered '%s' on '%s'.\n", port->address,
+           dev_name(parent));
 
-	return 0;
+  return 0;
 }
 EXPORT_SYMBOL_GPL(lego_port_register);
 
-void lego_port_unregister(struct lego_port_device *port)
-{
-	dev_info(&port->dev, "Unregistered '%s'.\n", port->address);
-	device_unregister(&port->dev);
+void lego_port_unregister(struct lego_port_device *port) {
+  dev_info(&port->dev, "Unregistered '%s'.\n", port->address);
+  device_unregister(&port->dev);
 }
 EXPORT_SYMBOL_GPL(lego_port_unregister);
 
-static int lego_port_dev_uevent(const struct device *dev, struct kobj_uevent_env *env)
-{
-	struct lego_port_device *lego_port = to_lego_port_device(dev);
-	int ret;
+static int lego_port_dev_uevent(const struct device *dev,
+                                struct kobj_uevent_env *env) {
+  struct lego_port_device *lego_port = to_lego_port_device(dev);
+  int ret;
 
-	ret = add_uevent_var(env, "LEGO_DRIVER_NAME=%s", lego_port->name);
-	if (ret) {
-		dev_err(dev, "failed to add uevent LEGO_DRIVER_NAME\n");
-		return ret;
-	}
+  ret = add_uevent_var(env, "LEGO_DRIVER_NAME=%s", lego_port->name);
+  if (ret) {
+    dev_err(dev, "failed to add uevent LEGO_DRIVER_NAME\n");
+    return ret;
+  }
 
-	ret = add_uevent_var(env, "LEGO_ADDRESS=%s", lego_port->address);
-	if (ret) {
-		dev_err(dev, "failed to add uevent LEGO_ADDRESS\n");
-		return ret;
-	}
+  ret = add_uevent_var(env, "LEGO_ADDRESS=%s", lego_port->address);
+  if (ret) {
+    dev_err(dev, "failed to add uevent LEGO_ADDRESS\n");
+    return ret;
+  }
 
-	return 0;
+  return 0;
 }
 
-static char *lego_port_devnode(const struct device *dev, umode_t *mode)
-{
-	return kasprintf(GFP_KERNEL, "lego-port/%s", dev_name(dev));
+static char *lego_port_devnode(const struct device *dev, umode_t *mode) {
+  return kasprintf(GFP_KERNEL, "lego-port/%s", dev_name(dev));
 }
 
 struct class lego_port_class = {
-	.name		= "lego-port",
-	.dev_groups	= lego_port_class_groups,
-	.dev_uevent	= lego_port_dev_uevent,
-	.devnode	= lego_port_devnode,
+    .name = "lego-port",
+    .dev_groups = lego_port_class_groups,
+    .dev_uevent = lego_port_dev_uevent,
+    .devnode = lego_port_devnode,
 };
 EXPORT_SYMBOL_GPL(lego_port_class);
 
-static int __init lego_port_class_init(void)
-{
-	return class_register(&lego_port_class);
+static int __init lego_port_class_init(void) {
+  return class_register(&lego_port_class);
 }
 module_init(lego_port_class_init);
 
-static void __exit lego_port_class_exit(void)
-{
-	class_unregister(&lego_port_class);
+static void __exit lego_port_class_exit(void) {
+  class_unregister(&lego_port_class);
 }
 module_exit(lego_port_class_exit);
 
