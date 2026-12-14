@@ -18,6 +18,7 @@
 #include <linux/leds.h>
 #include <linux/math64.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
 #include <linux/rpmsg.h>
@@ -318,6 +319,7 @@ static int ev3_tacho_rpmsg_probe(struct rpmsg_device *rpdev)
 {
 	struct ev3_pru_tacho_msg msg = { .type = EV3_PRU_TACHO_MSG_DATA_ADDR };
 	struct device *dev = &rpdev->dev;
+	struct device_node *np;
 	struct iio_dev *indio_dev;
 	struct ev3_tacho_rpmsg_data *priv;
 	int i, ret;
@@ -364,6 +366,18 @@ static int ev3_tacho_rpmsg_probe(struct rpmsg_device *rpdev)
 	if (ret) {
 		dev_err(dev, "Failed to setup triggered buffer.\n");
 		return ret;
+	}
+
+	/*
+	 * The rpmsg device created from the PRU's name service announcement
+	 * has no firmware node, so the IIO device would not be found by the
+	 * io-channels phandles in the output port and motor device nodes.
+	 */
+	np = of_find_compatible_node(NULL, NULL, "ev3dev,ev3-pru-tacho");
+	if (np) {
+		device_set_node(&indio_dev->dev,
+				of_fwnode_handle(of_node_get(np)));
+		of_node_put(np);
 	}
 
 	ret = iio_device_register(indio_dev);

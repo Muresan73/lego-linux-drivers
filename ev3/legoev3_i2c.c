@@ -14,7 +14,6 @@
  */
 
 #include <linux/i2c.h>
-#include <linux/gpio.h>
 #include <linux/init.h>
 #include <linux/module.h>
 #include <linux/slab.h>
@@ -90,9 +89,6 @@ static int i2c_legoev3_probe(struct platform_device *pdev)
 	adata = kzalloc(sizeof(struct i2c_legoev3_algo_data), GFP_KERNEL);
 	if (!adata)
 		goto err_alloc_adata;
-
-	gpio_direction_output(pdata->sda_pin, 1);
-	gpio_direction_output(pdata->scl_pin, 1);
 
 	adata->pdata = pdata;
 

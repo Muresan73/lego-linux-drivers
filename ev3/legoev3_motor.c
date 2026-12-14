@@ -519,11 +519,9 @@ static int legoev3_motor_probe(struct lego_device *ldev)
 
 	ev3_tm->cb_buffers = iio_channel_get_all_cb(&ldev->dev, legoev3_motor_tacho_cb, ev3_tm);
 	err = PTR_ERR_OR_ZERO(ev3_tm->cb_buffers);
-	if (err) {
-		if (err != -EPROBE_DEFER)
-			dev_err(&ldev->dev, "failed to get iio callback buffers (%d)\n", err);
-		return err;
-	}
+	if (err)
+		return dev_err_probe(&ldev->dev, err,
+				     "failed to get iio callback buffers\n");
 
 	ev3_tm->ldev = ldev;
 

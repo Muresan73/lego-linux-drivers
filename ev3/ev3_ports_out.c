@@ -737,12 +737,9 @@ static int ev3_output_port_probe(struct platform_device *pdev)
 
 	data->iio_cb = iio_channel_get_all_cb(&pdev->dev, ev3_output_port_buf_cb,
 					      data);
-	if (IS_ERR(data->iio_cb)) {
-		err = PTR_ERR(data->iio_cb);
-		if (err != -EPROBE_DEFER)
-			dev_err(&pdev->dev, "Could not get iio channel callbacks.\n");
-		return err;
-	}
+	if (IS_ERR(data->iio_cb))
+		return dev_err_probe(&pdev->dev, PTR_ERR(data->iio_cb),
+				     "Could not get iio channel callbacks\n");
 
 	/*
 	 * TODO: Could confirm that there is only one channel and that it is
