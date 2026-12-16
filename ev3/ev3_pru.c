@@ -86,15 +86,19 @@ static int ev3_tacho_rpmsg_cb(struct rpmsg_device *rpdev, void *data, int len,
 	struct ev3_tacho_rpmsg_data *priv = dev_get_drvdata(&rpdev->dev);
 	struct ev3_pru_tacho_msg *msg = data;
 
+	dev_info(&rpdev->dev, "rpmsg cb: len=%d src=0x%x\n", len, src);
+
 	if (len < sizeof(*msg))
 		return -EINVAL;
 
 	switch (msg->type) {
 	case EV3_PRU_TACHO_MSG_DATA_ADDR:
+		dev_info(&rpdev->dev, "rpmsg cb: data addr=0x%x\n", msg->value);
 		priv->last_value = msg->value;
 		complete(&priv->completion);
 		break;
 	default:
+		dev_warn(&rpdev->dev, "rpmsg cb: unknown msg type %u\n", msg->type);
 		return -EINVAL;
 	}
 
@@ -324,6 +328,7 @@ static int ev3_tacho_rpmsg_probe(struct rpmsg_device *rpdev)
 	struct ev3_tacho_rpmsg_data *priv;
 	int i, ret;
 
+	dev_info(dev, "probe start: src=0x%x dst=0x%x\n", rpdev->src, rpdev->dst);
 	dev_info(dev, "new channel: 0x%x -> 0x%x!\n", rpdev->src, rpdev->dst);
 
 	indio_dev = devm_iio_device_alloc(dev, sizeof(*priv));
@@ -345,15 +350,23 @@ static int ev3_tacho_rpmsg_probe(struct rpmsg_device *rpdev)
 
 	dev_set_drvdata(dev, priv);
 
+	dev_info(dev, "sending DATA_ADDR request (len=%zu)\n", sizeof(msg));
 	ret = rpmsg_send(rpdev->ept, &msg, sizeof(msg));
-	if (ret < 0)
+	if (ret < 0) {
+		dev_err(dev, "rpmsg_send failed: %d\n", ret);
 		return ret;
+	}
+	dev_info(dev, "rpmsg_send ok, waiting for PRU reply\n");
 
 	ret = wait_for_completion_timeout(&priv->completion,
-					  msecs_to_jiffies(10));
-	if (ret == 0)
+					  msecs_to_jiffies(500));
+	if (ret == 0) {
+		dev_err(dev, "timeout waiting for PRU tacho data address (src=0x%x dst=0x%x)\n",
+			rpdev->src, rpdev->dst);
 		return -ETIMEDOUT;
+	}
 
+	dev_info(dev, "PRU replied data addr=0x%x\n", priv->last_value);
 	priv->remote_data = devm_ioremap(dev, priv->last_value,
 					 sizeof(struct ev3_pru_tacho_remote_data));
 	if (!priv->remote_data)
@@ -381,8 +394,11 @@ static int ev3_tacho_rpmsg_probe(struct rpmsg_device *rpdev)
 	}
 
 	ret = iio_device_register(indio_dev);
-	if (ret < 0)
+	if (ret < 0) {
+		dev_err(dev, "iio_device_register failed: %d\n", ret);
 		return ret;
+	}
+	dev_info(dev, "iio device registered (%s)\n", dev_name(&indio_dev->dev));
 
 	/* Hack to create continuous polling mode */
 	priv->sw_trigger = iio_sw_trigger_create("hrtimer", dev_name(dev));
@@ -405,6 +421,7 @@ static int ev3_tacho_rpmsg_probe(struct rpmsg_device *rpdev)
 		for (i = 0; i < NUM_EV3_PRU_PWM; i++)
 			ev3_pru_led_init_one(priv, i);
 
+	dev_info(dev, "probe complete\n");
 	return 0;
 }
 

@@ -82,15 +82,38 @@ static void *ti_pru_rproc_da_to_va(struct rproc *rproc, u64 da, size_t len,
 				   bool *is_iomem)
 {
 	struct ti_pru_data *pru = rproc->priv;
+	struct rproc_mem_entry *carveout;
 
 	/* TODO: to be safe, should check that len is within memory region */
+	if (da < SZ_8K) {
+		if (is_iomem)
+			*is_iomem = true;
+		return pru->iram + da;
+	}
+
+	if (da >= 0x2000 && da < 0x4000) {
+		if (is_iomem)
+			*is_iomem = true;
+		return pru->dram + (da & (SZ_8K - 1));
+	}
+
+	/* Fallback: look up address in registered carveouts (e.g. vrings in DDR) */
+	list_for_each_entry(carveout, &rproc->carveouts, node) {
+		s64 offset = (s64)da - (s64)carveout->da;
+
+		if (!carveout->va)
+			continue;
+		if (offset < 0 || offset + len > carveout->len)
+			continue;
+
+		if (is_iomem)
+			*is_iomem = carveout->is_iomem;
+		return carveout->va + offset;
+	}
+
 	if (is_iomem)
 		*is_iomem = false;
-
-	if (da < SZ_8K)
-		return pru->iram + da;
-
-	return pru->dram + (da & (SZ_8K - 1));
+	return NULL;
 }
 
 static const struct rproc_ops ti_pru_rproc_ops = {
