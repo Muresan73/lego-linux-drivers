@@ -366,15 +366,22 @@ static void ev3_tacho_rpmsg_setup(struct work_struct *work) {
   priv->sw_trigger =
       iio_sw_trigger_create("hrtimer", dev_name(&indio_dev->dev));
   if (IS_ERR(priv->sw_trigger)) {
-    ret = PTR_ERR(priv->sw_trigger);
+    dev_err(dev, "failed to create hrtimer trigger: %ld\n",
+            PTR_ERR(priv->sw_trigger));
     iio_device_unregister(indio_dev);
     priv->iio_registered = false;
     return;
   }
 
   ret = ev3_pru_tacho_set_poll_rate(priv->sw_trigger->trigger, 500);
-  if (ret < 0)
+  if (ret < 0) {
+    dev_err(dev, "failed to set trigger poll rate: %d\n", ret);
+    iio_sw_trigger_destroy(priv->sw_trigger);
+    priv->sw_trigger = NULL;
+    iio_device_unregister(indio_dev);
+    priv->iio_registered = false;
     return;
+  }
 
   iio_trigger_set_immutable(indio_dev, priv->sw_trigger->trigger);
 
@@ -447,6 +454,15 @@ static void ev3_tacho_rpmsg_remove(struct rpmsg_device *rpdev) {
   cancel_work_sync(&priv->setup_work);
   if (priv->iio_registered)
     iio_device_unregister(priv->indio_dev);
+
+  if (priv->sw_trigger) {
+    if (priv->indio_dev->trig) {
+      iio_trigger_put(priv->indio_dev->trig);
+      priv->indio_dev->trig = NULL;
+    }
+    iio_sw_trigger_destroy(priv->sw_trigger);
+    priv->sw_trigger = NULL;
+  }
 
   dev_info(&rpdev->dev, "rpmsg sample client driver is removed\n");
 }
