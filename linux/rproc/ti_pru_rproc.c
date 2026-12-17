@@ -6,7 +6,9 @@
  */
 
 #include <linux/bitops.h>
+#include <linux/elf.h>
 #include <linux/interrupt.h>
+#include <linux/io.h>
 #include <linux/module.h>
 #include <linux/of_device.h>
 #include <linux/platform_device.h>
@@ -39,6 +41,8 @@
  * @ctrl: regmap of the PRU control/status register
  * @dram: the local PRU data RAM
  * @iram: the local PRU instruction RAM
+ * @dram_size: size of local PRU data RAM
+ * @iram_size: size of local PRU instruction RAM
  * @vq_to_pru_irq: virtualqueue ARM to PRU system event
  * @vq_from_pru_irq: virtualqueue PRU to ARM system event
  */
@@ -46,6 +50,8 @@ struct ti_pru_data {
 	struct regmap *ctrl;
 	void __iomem *dram;
 	void __iomem *iram;
+	size_t dram_size;
+	size_t iram_size;
 	int vq_to_pru_irq;
 	int vq_from_pru_irq;
 };
@@ -78,23 +84,22 @@ static void ti_pru_rproc_kick(struct rproc *rproc, int vqid)
 	irq_set_irqchip_state(pru->vq_to_pru_irq, IRQCHIP_STATE_PENDING, true);
 }
 
+/*
+ * da_to_va resolves data addresses only. Instruction memory is intentionally
+ * not exposed here: IRAM is loaded by the custom load op, and routing data DAs
+ * (like the resource table at 0x100) to IRAM would overwrite program text.
+ */
 static void *ti_pru_rproc_da_to_va(struct rproc *rproc, u64 da, size_t len,
 				   bool *is_iomem)
 {
 	struct ti_pru_data *pru = rproc->priv;
 	struct rproc_mem_entry *carveout;
 
-	/* TODO: to be safe, should check that len is within memory region */
-	if (da < SZ_8K) {
+	/* Data-only: route local data DAs to the PRU's own data RAM. */
+	if (da + len <= pru->dram_size && da + len >= da) {
 		if (is_iomem)
 			*is_iomem = true;
-		return pru->iram + da;
-	}
-
-	if (da >= 0x2000 && da < 0x4000) {
-		if (is_iomem)
-			*is_iomem = true;
-		return pru->dram + (da & (SZ_8K - 1));
+		return pru->dram + da;
 	}
 
 	/* Fallback: look up address in registered carveouts (e.g. vrings in DDR) */
@@ -116,11 +121,111 @@ static void *ti_pru_rproc_da_to_va(struct rproc *rproc, u64 da, size_t len,
 	return NULL;
 }
 
+static int ti_pru_rproc_load(struct rproc *rproc, const struct firmware *fw)
+{
+	struct ti_pru_data *pru = rproc->priv;
+	struct device *dev = &rproc->dev;
+	const struct elf32_hdr *ehdr;
+	const struct elf32_phdr *phdr;
+	int i;
+
+	/* Keep PRU halted/in soft reset while loading so IRAM access is reliable. */
+	regmap_write(pru->ctrl, TI_PRU_CS_CONTROL, 0);
+
+	ehdr = (const struct elf32_hdr *)fw->data;
+	if (memcmp(ehdr->e_ident, ELFMAG, SELFMAG)) {
+		dev_err(dev, "bad ELF magic\n");
+		return -EINVAL;
+	}
+	if (ehdr->e_phoff + ehdr->e_phnum * sizeof(*phdr) > fw->size) {
+		dev_err(dev, "truncated ELF program headers\n");
+		return -EINVAL;
+	}
+
+	phdr = (const struct elf32_phdr *)(fw->data + ehdr->e_phoff);
+	for (i = 0; i < ehdr->e_phnum; i++, phdr++) {
+		void __iomem *dst;
+		u32 da = phdr->p_paddr;
+		u32 memsz = phdr->p_memsz;
+		u32 filesz = phdr->p_filesz;
+		u32 limit;
+
+		if (phdr->p_type != PT_LOAD)
+			continue;
+		if (filesz > memsz) {
+			dev_err(dev, "bad segment %d: filesz > memsz\n", i);
+			return -EINVAL;
+		}
+		if (phdr->p_offset + filesz > fw->size) {
+			dev_err(dev, "truncated segment %d\n", i);
+			return -EINVAL;
+		}
+
+		if (phdr->p_flags & PF_X) {
+			dst = pru->iram;
+			limit = pru->iram_size;
+		} else {
+			dst = pru->dram;
+			limit = pru->dram_size;
+		}
+
+		if (da + memsz > limit || da + memsz < da) {
+			dev_err(dev, "segment %d does not fit target (da=0x%x sz=0x%x limit=0x%x)\n",
+				i, da, memsz, limit);
+			return -EINVAL;
+		}
+
+		if (filesz)
+			memcpy_toio(dst + da, fw->data + phdr->p_offset, filesz);
+		if (memsz > filesz)
+			memset_io(dst + da + filesz, 0, memsz - filesz);
+
+		dev_dbg(dev, "loaded seg %d da=0x%x memsz=0x%x filesz=0x%x %s\n",
+			i, da, memsz, filesz,
+			(phdr->p_flags & PF_X) ? "IRAM" : "DRAM");
+	}
+
+	dev_info(dev, "load: done, table_ptr=%p cached=%p\n",
+		 rproc->table_ptr, rproc->cached_table);
+
+	return 0;
+}
+
+static struct resource_table *
+ti_pru_rproc_find_loaded_rsc_table(struct rproc *rproc, const struct firmware *fw)
+{
+	struct resource_table *tbl;
+
+	tbl = rproc_elf_find_loaded_rsc_table(rproc, fw);
+	dev_info(&rproc->dev, "find_loaded: returning %p\n", tbl);
+	return tbl;
+}
+
+static int ti_pru_rproc_parse_fw(struct rproc *rproc, const struct firmware *fw)
+{
+	int ret;
+
+	ret = rproc_elf_load_rsc_table(rproc, fw);
+	if (rproc->table_ptr)
+		dev_info(&rproc->dev, "parse_fw: ret=%d table_ptr=%p cached=%p sz=%zu num=%u ver=%u\n",
+			 ret, rproc->table_ptr, rproc->cached_table, rproc->table_sz,
+			 rproc->table_ptr->num, rproc->table_ptr->ver);
+	else
+		dev_info(&rproc->dev, "parse_fw: ret=%d table_ptr=%p cached=%p sz=%zu\n",
+			 ret, rproc->table_ptr, rproc->cached_table, rproc->table_sz);
+	return ret;
+}
+
 static const struct rproc_ops ti_pru_rproc_ops = {
-	.start = ti_pru_rproc_start,
-	.stop = ti_pru_rproc_stop,
-	.kick = ti_pru_rproc_kick,
-	.da_to_va = ti_pru_rproc_da_to_va,
+	.start			= ti_pru_rproc_start,
+	.stop			= ti_pru_rproc_stop,
+	.kick			= ti_pru_rproc_kick,
+	.da_to_va		= ti_pru_rproc_da_to_va,
+	.load			= ti_pru_rproc_load,
+	.parse_fw		= ti_pru_rproc_parse_fw,
+	.find_loaded_rsc_table	= ti_pru_rproc_find_loaded_rsc_table,
+	.sanity_check		= rproc_elf_sanity_check,
+	.get_boot_addr		= rproc_elf_get_boot_addr,
 };
 
 static struct regmap_config ti_pru_ctrl_regmap_config = {
@@ -181,16 +286,17 @@ static int ti_pru_rproc_probe(struct platform_device *pdev)
 
 	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "dram");
 	pru->dram = devm_ioremap_resource(dev, res);
-	if (!pru->dram) {
+	if (IS_ERR(pru->dram)) {
 		dev_err(dev, "%s: could not get dram\n", name);
-		return -ENOMEM;
+		return PTR_ERR(pru->dram);
 	}
+	pru->dram_size = resource_size(res);
 
 	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "ctrl");
 	ctrl = devm_ioremap_resource(dev, res);
-	if (!ctrl) {
+	if (IS_ERR(ctrl)) {
 		dev_err(dev, "%s: could not get ctrl\n", name);
-		return -ENOMEM;
+		return PTR_ERR(ctrl);
 	}
 
 	pru->ctrl = devm_regmap_init_mmio(dev, ctrl,
@@ -200,10 +306,11 @@ static int ti_pru_rproc_probe(struct platform_device *pdev)
 
 	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "iram");
 	pru->iram = devm_ioremap_resource(dev, res);
-	if (!pru->iram) {
+	if (IS_ERR(pru->iram)) {
 		dev_err(dev, "%s: could not get iram\n", name);
-		return -ENOMEM;
+		return PTR_ERR(pru->iram);
 	}
+	pru->iram_size = resource_size(res);
 
 	pru->vq_to_pru_irq = platform_get_irq_byname(pdev, "vq-to-pru");
 	if (pru->vq_to_pru_irq < 0) {
